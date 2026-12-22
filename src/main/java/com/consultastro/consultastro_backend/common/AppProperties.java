@@ -1,0 +1,51 @@
+package com.consultastro.consultastro_backend.common;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.List;
+
+@ConfigurationProperties("app")
+public record AppProperties(String jwtSecret, String encryptionKey, int accessTokenMinutes, int refreshTokenDays,
+                            boolean cookieSecure, String cookieSameSite, List<String> corsOrigins, String siteUrl,
+                            String ownerEmail, String ownerPassword, String proxySecret,
+                            Razorpay razorpay, Stripe stripe, Ai ai, Resend resend, Whatsapp whatsapp) {
+
+    public AppProperties {
+        if (jwtSecret == null || jwtSecret.length() < 32) throw new IllegalStateException("JWT_SECRET must be at least 32 characters");
+        if (encryptionKey == null || encryptionKey.length() < 32) throw new IllegalStateException("APP_ENCRYPTION_KEY must be at least 32 characters");
+    }
+
+    public record Razorpay(String keyId, String keySecret, String webhookSecret, String baseUrl) {
+        public boolean ready() {
+            return set(keyId) && set(keySecret);
+        }
+    }
+
+    public record Stripe(String secretKey, String webhookSecret, String baseUrl) {
+        public boolean ready() {
+            return set(secretKey);
+        }
+    }
+
+    public record Ai(String anthropicKey, String anthropicUrl, String openaiKey, String openaiUrl) {
+        public boolean ready(String provider) {
+            return set("openai".equals(provider) ? openaiKey : anthropicKey);
+        }
+    }
+
+    public record Resend(String apiKey, String from, String baseUrl) {
+        public boolean ready() {
+            return set(apiKey) && set(from);
+        }
+    }
+
+    public record Whatsapp(String token, String phoneId, String baseUrl) {
+        public boolean ready() {
+            return set(token) && set(phoneId);
+        }
+    }
+
+    private static boolean set(String s) {
+        return s != null && !s.isBlank();
+    }
+}
