@@ -31,9 +31,17 @@ public class Gateways {
         stripe = RestClient.builder().requestFactory(http).baseUrl(app.stripe().baseUrl()).defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + app.stripe().secretKey()).build();
     }
 
+    /** Money is captured without anyone pressing a button, whatever the Razorpay dashboard is set to. Uncaptured payments go back to the customer. */
+    private static final Map<String, Object> CAPTURE = Map.of("capture", "automatic", "capture_options", Map.of("automatic_expiry_period", 1440, "manual_expiry_period", 7200, "refund_speed", "optimum"));
+
+    /** Reads one order, only to learn whether Razorpay accepts the keys. */
+    void razorpayPing() {
+        razorpay.get().uri("/v1/orders?count=1").retrieve().toBodilessEntity();
+    }
+
     String razorpayOrder(long bookingId, long minor) {
         return razorpay.post().uri("/v1/orders").contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("amount", minor, "currency", "INR", "receipt", "booking_" + bookingId, "notes", Map.of("booking_id", Long.toString(bookingId)))).retrieve().body(JsonNode.class).path("id").asString();
+                .body(Map.of("amount", minor, "currency", "INR", "receipt", "booking_" + bookingId, "payment", CAPTURE, "notes", Map.of("booking_id", Long.toString(bookingId)))).retrieve().body(JsonNode.class).path("id").asString();
     }
 
     JsonNode razorpayOrderPayments(String orderId) {

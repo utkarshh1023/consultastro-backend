@@ -16,6 +16,12 @@ public record AppProperties(String jwtSecret, String encryptionKey, int accessTo
     }
 
     public record Razorpay(String keyId, String keySecret, String webhookSecret, String baseUrl) {
+        public Razorpay { // a space picked up while copying a key would make every payment fail
+            keyId = trim(keyId);
+            keySecret = trim(keySecret);
+            webhookSecret = trim(webhookSecret);
+        }
+
         public boolean ready() {
             return set(keyId) && set(keySecret);
         }
@@ -43,6 +49,10 @@ public record AppProperties(String jwtSecret, String encryptionKey, int accessTo
         public boolean ready() {
             return set(token) && set(phoneId);
         }
+    }
+
+    private static String trim(String s) {
+        return s == null ? null : s.trim();
     }
 
     private static boolean set(String s) {

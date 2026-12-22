@@ -46,7 +46,8 @@ class PlatformIT {
     static final HttpClient HTTP = HttpClient.newHttpClient();
     static final AtomicInteger ORDERS = new AtomicInteger();
     static volatile int refundStatus = 200;
-    static volatile String lastAiBody = "";
+    static volatile String lastAiBody = "", lastOrder = "";
+    static volatile boolean keysRefused;
     static volatile String captured = "[]";
 
     @LocalServerPort
@@ -81,7 +82,9 @@ class PlatformIT {
         stub.createContext("/", x -> {
             String path = x.getRequestURI().getPath(), in = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8), out = "{}";
             int code = 200;
-            if (path.equals("/v1/orders")) out = "{\"id\":\"order_" + ORDERS.incrementAndGet() + "\"}";
+            if (path.equals("/v1/orders") && keysRefused) code = 401;
+            else if (path.equals("/v1/orders") && x.getRequestMethod().equals("GET")) out = "{\"items\":[]}";
+            else if (path.equals("/v1/orders") && !(lastOrder = in).isEmpty()) out = "{\"id\":\"order_" + ORDERS.incrementAndGet() + "\"}";
             else if (path.endsWith("/payments")) out = "{\"items\":" + captured + "}";
             else if (path.endsWith("/refund")) {
                 code = refundStatus;
@@ -275,6 +278,45 @@ class PlatformIT {
         assertEquals("PAID/CONFIRMED", status(dear));
         assertEquals(1, db.count("SELECT COUNT(*) FROM payment_events WHERE event_id = 'evt_2'"));
         for (String m : List.of("PUT", "PATCH")) assertNotEquals(200, call(m, "/admin/payments/1", Map.of("status", "SUCCESS"), owner()).status());
+    }
+
+    @Test
+    @Order(90) // last, because other tests count every payment
+    void anUnfinishedPaymentCanBeResumedButNeverPaidTwice() {
+        db.update("UPDATE astrologers SET active = 0"); // so that a booking needs no time
+        String asha = customer("resume@example.com");
+        JsonNode b = book(booking(1), asha).ok().body();
+        var again = Map.of("bookingId", b.path("bookingId").asLong());
+        String first = call("POST", "/payment/create-order", again, asha).ok().body().path("orderId").asString();
+        JsonNode sent = JSON.readTree(lastOrder);
+        assertEquals("automatic", sent.at("/payment/capture").asString(), "nobody has to capture payments by hand");
+        assertEquals(sent.path("amount").asLong(), db.count("SELECT amount_minor FROM payments WHERE provider_order_id = ?", first));
+        assertNotEquals(first, call("POST", "/payment/create-order", again, asha).ok().body().path("orderId").asString());
+        assertEquals(404, call("POST", "/payment/create-order", again, customer("stranger@example.com")).status(), "only the person who booked");
+        // The money arrived but the browser never told us: asking to pay again finds it instead of charging twice.
+        captured = "[{\"id\":\"pay_found\",\"status\":\"captured\",\"amount\":" + sent.path("amount").asLong() + ",\"currency\":\"INR\"}]";
+        try {
+            assertEquals(409, call("POST", "/payment/create-order", again, asha).status());
+        } finally {
+            captured = "[]";
+        }
+        assertEquals("PAID/CONFIRMED", status(b));
+    }
+
+    @Test
+    @Order(91) // last, because other tests count every payment
+    void ownerSeesWhetherTheKeysWork() {
+        db.update("UPDATE astrologers SET active = 0"); // so that a booking needs no time
+        assertEquals("TEST", call("GET", "/admin/payments/setup", null, owner()).ok().body().path("state").asString());
+        String asha = customer("resume@example.com");
+        JsonNode b = book(booking(1), asha).ok().body();
+        keysRefused = true;
+        try {
+            assertEquals("REJECTED", call("GET", "/admin/payments/setup", null, owner()).ok().body().path("state").asString());
+            assertEquals("GATEWAY_KEYS", call("POST", "/payment/create-order", Map.of("bookingId", b.path("bookingId").asLong()), asha).body().path("code").asString());
+        } finally {
+            keysRefused = false;
+        }
     }
 
     @Test

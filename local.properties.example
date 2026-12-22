@@ -13,3 +13,9 @@ OWNER_PASSWORD=
 JWT_SECRET=
 APP_ENCRYPTION_KEY=
 COOKIE_SECURE=false
+
+# Razorpay: Dashboard > Account & Settings > API Keys. Start with test keys (rzp_test_...), then restart the backend
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+# Only for an online server: the secret you choose when adding the webhook
+RAZORPAY_WEBHOOK_SECRET=

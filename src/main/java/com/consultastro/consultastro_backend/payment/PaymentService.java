@@ -36,6 +36,11 @@ public class PaymentService {
 
     public Map<String, Object> start(long bookingId, String token, AuthUser me, String provider) {
         var b = bookings.authorised(bookingId, token, me);
+        // A customer who paid but lost the confirmation must not be charged again, so earlier attempts are checked first.
+        if ("PENDING".equals(b.get("paymentStatus"))) {
+            for (var p : db.list("SELECT id FROM payments WHERE booking_id = ? AND status IN ('CREATED','PENDING') ORDER BY id DESC LIMIT 5", bookingId)) reconcile(Db.id(p.get("id")));
+            b = bookings.authorised(bookingId, token, me);
+        }
         if (!"PENDING".equals(b.get("paymentStatus"))) throw ApiException.conflict("This booking is already paid");
         if (!"PENDING".equals(b.get("bookingStatus"))) throw ApiException.conflict("This booking is no longer open. Please book again.");
         Map<String, Object> out = new LinkedHashMap<>();
@@ -58,6 +63,23 @@ public class PaymentService {
             throw gatewayDown(e);
         }
         return out;
+    }
+
+    /** For the owner's payments page: are the keys there, which kind are they, and does Razorpay accept them? */
+    public Map<String, Object> razorpaySetup() {
+        String state = "OFF";
+        if (app.razorpay().ready()) {
+            state = app.razorpay().keyId().startsWith("rzp_live_") ? "LIVE" : "TEST";
+            try {
+                gateways.razorpayPing();
+            } catch (HttpClientErrorException.Unauthorized e) {
+                state = "REJECTED";
+            } catch (RestClientException e) {
+                state = "UNREACHABLE";
+            }
+        }
+        String hook = app.razorpay().webhookSecret();
+        return Map.of("state", state, "webhook", hook != null && !hook.isBlank());
     }
 
     /** Razorpay's browser callback. The signature proves Razorpay issued it; the stored order ties it to this booking and amount. */
@@ -200,6 +222,10 @@ public class PaymentService {
     }
 
     private static ApiException gatewayDown(RestClientException e) {
+        if (e instanceof HttpClientErrorException.Unauthorized) {
+            log.error("The payment provider rejected the API keys. Check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET (or the Stripe key) and restart.");
+            return new ApiException(HttpStatus.BAD_GATEWAY, "GATEWAY_KEYS", "Payment is not set up correctly on this site. You have not been charged; please contact us.");
+        }
         log.error("Payment provider call failed: {}", e.getMessage());
         return new ApiException(HttpStatus.BAD_GATEWAY, "GATEWAY", "The payment provider is not responding. You have not been charged; please try again.");
     }

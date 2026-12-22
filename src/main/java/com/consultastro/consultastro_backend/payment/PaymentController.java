@@ -81,6 +81,11 @@ public class PaymentController {
                 "FROM payments p JOIN bookings b ON b.id = p.booking_id", where, "p.id DESC", page, size);
     }
 
+    @GetMapping("/admin/payments/setup")
+    Map<String, Object> setup() {
+        return payments.razorpaySetup();
+    }
+
     @GetMapping("/admin/payments/{id}")
     Map<String, Object> one(@PathVariable long id) {
         var p = db.one("SELECT p.*, b.full_name, b.email, b.phone, b.service_name, b.booking_status FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE p.id = ?", id).orElseThrow(() -> ApiException.notFound("This payment"));
