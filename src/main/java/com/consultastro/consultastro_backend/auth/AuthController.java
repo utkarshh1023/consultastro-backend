@@ -25,7 +25,11 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AuthController {
 
-    private static final String COOKIE = "ca_refresh";
+    /**
+     * Customers and the owner have separate cookies, chosen by ?area=admin. One browser can then hold both sign-ins, and
+     * neither can turn into the other. The area only picks the cookie: AuthService checks it against the account's role.
+     */
+    private static final String SITE_COOKIE = "ca_refresh", ADMIN_COOKIE = "ca_admin";
     private final AuthService auth;
     private final AppProperties app;
 
@@ -53,25 +57,25 @@ public class AuthController {
 
     @PostMapping("/register")
     ResponseEntity<?> register(@Valid @RequestBody Register r, HttpServletRequest rq) {
-        return reply(auth.register(r.email(), r.password(), r.fullName(), r.phone(), r.language(), rq));
+        return reply(auth.register(r.email(), r.password(), r.fullName(), r.phone(), r.language(), rq), false);
     }
 
     @PostMapping("/login")
-    ResponseEntity<?> login(@Valid @RequestBody Login r, HttpServletRequest rq) {
-        return reply(auth.login(r.email(), r.password(), r.code(), rq));
+    ResponseEntity<?> login(@Valid @RequestBody Login r, @RequestParam(defaultValue = "site") String area, HttpServletRequest rq) {
+        return reply(auth.login(r.email(), r.password(), r.code(), admin(area), rq), admin(area));
     }
 
     @PostMapping("/refresh")
-    ResponseEntity<?> refresh(@CookieValue(name = COOKIE, required = false) String cookie, @RequestHeader(name = "X-Requested-With", required = false) String header) {
+    ResponseEntity<?> refresh(@CookieValue(name = SITE_COOKIE, required = false) String site, @CookieValue(name = ADMIN_COOKIE, required = false) String owner, @RequestParam(defaultValue = "site") String area, @RequestHeader(name = "X-Requested-With", required = false) String header) {
         requireHeader(header);
-        return reply(auth.refresh(cookie));
+        return reply(auth.refresh(admin(area) ? owner : site, admin(area)), admin(area));
     }
 
     @PostMapping("/logout")
-    ResponseEntity<?> logout(@CookieValue(name = COOKIE, required = false) String cookie, @RequestHeader(name = "X-Requested-With", required = false) String header) {
+    ResponseEntity<?> logout(@CookieValue(name = SITE_COOKIE, required = false) String site, @CookieValue(name = ADMIN_COOKIE, required = false) String owner, @RequestParam(defaultValue = "site") String area, @RequestHeader(name = "X-Requested-With", required = false) String header) {
         requireHeader(header);
-        auth.logout(cookie);
-        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build();
+        auth.logout(admin(area) ? owner : site);
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie(admin(area), "", Duration.ZERO)).build();
     }
 
     @PostMapping("/forgot-password")
@@ -130,9 +134,9 @@ public class AuthController {
         auth.setTotp(me, r.password(), r.code(), false);
     }
 
-    private ResponseEntity<?> reply(AuthService.Session s) {
+    private ResponseEntity<?> reply(AuthService.Session s, boolean admin) {
         var b = ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store");
-        if (s.refreshToken() != null) b.header(HttpHeaders.SET_COOKIE, cookie(s.refreshToken(), Duration.ofDays(app.refreshTokenDays())));
+        if (s.refreshToken() != null) b.header(HttpHeaders.SET_COOKIE, cookie(admin, s.refreshToken(), Duration.ofDays(app.refreshTokenDays())));
         return b.body(Map.of("accessToken", s.accessToken(), "user", s.user()));
     }
 
@@ -141,7 +145,11 @@ public class AuthController {
         if (h == null) throw ApiException.bad("Missing X-Requested-With header");
     }
 
-    private String cookie(String value, Duration age) {
-        return ResponseCookie.from(COOKIE, value).httpOnly(true).secure(app.cookieSecure()).sameSite(app.cookieSameSite()).path("/api/v1/auth").maxAge(age).build().toString();
+    private static boolean admin(String area) {
+        return "admin".equals(area);
+    }
+
+    private String cookie(boolean admin, String value, Duration age) {
+        return ResponseCookie.from(admin ? ADMIN_COOKIE : SITE_COOKIE, value).httpOnly(true).secure(app.cookieSecure()).sameSite(app.cookieSameSite()).path("/api/v1/auth").maxAge(age).build().toString();
     }
 }

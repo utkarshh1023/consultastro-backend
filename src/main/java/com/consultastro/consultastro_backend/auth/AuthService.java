@@ -59,7 +59,7 @@ public class AuthService {
 
     /** Failures must be recorded even though the request fails, hence noRollbackFor. */
     @Transactional(noRollbackFor = ApiException.class)
-    public Session login(String rawEmail, String password, String code, HttpServletRequest rq) {
+    public Session login(String rawEmail, String password, String code, boolean adminArea, HttpServletRequest rq) {
         String email = normalise(rawEmail);
         User u = db.one("SELECT id FROM users WHERE email = ? FOR UPDATE", email).flatMap(r -> users.findById(Db.id(r.get("id")))).orElse(null);
         if (u == null) {
@@ -78,6 +78,10 @@ public class AuthService {
             record(u.getId(), email, false, "INACTIVE", rq);
             throw new ApiException(HttpStatus.FORBIDDEN, "INACTIVE", "This account has been deactivated. Please contact support.");
         }
+        if (owner(u) != adminArea) { // only said after the right password, so it tells a stranger nothing
+            record(u.getId(), email, false, "WRONG_AREA", rq);
+            throw new ApiException(HttpStatus.FORBIDDEN, "WRONG_AREA", adminArea ? "This is a customer account. Only the owner can open the dashboard." : "This is the owner's account. Please use Admin login, or sign in with a customer account.");
+        }
         if (u.isTotpEnabled()) {
             if (code == null || code.isBlank()) throw new ApiException(HttpStatus.UNAUTHORIZED, "TOTP_REQUIRED", "Enter the 6-digit code from your authenticator app");
             long step = Crypto.matchTotp(Crypto.decrypt(app.encryptionKey(), u.getTotpSecret()), code.trim(), Instant.now().getEpochSecond(), u.getTotpLastStep() == null ? 0 : u.getTotpLastStep());
@@ -92,8 +96,12 @@ public class AuthService {
         u.setLockedUntil(null);
         users.saveAndFlush(u);
         record(u.getId(), email, true, null, rq);
-        if (User.SUPER_ADMIN.equals(u.getRole())) audit.log(u.getId(), email, "LOGIN", "user", u.getId(), null, null);
+        if (owner(u)) audit.log(u.getId(), email, "LOGIN", "user", u.getId(), null, null);
         return open(u, rq);
+    }
+
+    private static boolean owner(User u) {
+        return User.SUPER_ADMIN.equals(u.getRole());
     }
 
     private void countFailure(User u) {
@@ -123,12 +131,12 @@ public class AuthService {
     }
 
     @Transactional(noRollbackFor = ApiException.class)
-    public Session refresh(String cookie) {
+    public Session refresh(String cookie, boolean adminArea) {
         ApiException expired = new ApiException(HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "Please sign in again");
         if (cookie == null || cookie.indexOf('.') < 0) throw expired;
         String sid = cookie.substring(0, cookie.indexOf('.')), hash = Crypto.sha256(cookie.substring(cookie.indexOf('.') + 1));
         var s = db.one("SELECT * FROM user_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(3) FOR UPDATE", sid).orElseThrow(() -> expired);
-        User u = users.findById(Db.id(s.get("userId"))).filter(User::isActive).orElseThrow(() -> expired);
+        User u = users.findById(Db.id(s.get("userId"))).filter(User::isActive).filter(x -> owner(x) == adminArea).orElseThrow(() -> expired);
         if (Crypto.same(hash, (String) s.get("refreshHash"))) {
             String next = Crypto.token();
             db.update("UPDATE user_sessions SET previous_hash = refresh_hash, refresh_hash = ?, rotated_at = UTC_TIMESTAMP(3), last_seen_at = UTC_TIMESTAMP(3) WHERE id = ?", Crypto.sha256(next), sid);
@@ -145,7 +153,9 @@ public class AuthService {
     public void logout(String cookie) {
         if (cookie == null || cookie.indexOf('.') < 0) return;
         int dot = cookie.indexOf('.');
-        db.update("UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP(3) WHERE id = ? AND refresh_hash = ?", cookie.substring(0, dot), Crypto.sha256(cookie.substring(dot + 1)));
+        String hash = Crypto.sha256(cookie.substring(dot + 1));
+        // Another tab may have renewed the token a moment ago; signing out must still end the session.
+        db.update("UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP(3) WHERE id = ? AND revoked_at IS NULL AND (refresh_hash = ? OR previous_hash = ?)", cookie.substring(0, dot), hash, hash);
     }
 
     public void revoke(long userId, String sessionId) {

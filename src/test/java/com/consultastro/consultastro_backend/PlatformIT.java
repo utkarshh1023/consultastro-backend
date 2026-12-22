@@ -127,7 +127,7 @@ class PlatformIT {
     static String ownerToken;
 
     String owner() {
-        if (ownerToken == null) ownerToken = call("POST", "/auth/login", Map.of("email", OWNER, "password", OWNER_PW), null).ok().body().path("accessToken").asString();
+        if (ownerToken == null) ownerToken = call("POST", "/auth/login?area=admin", Map.of("email", OWNER, "password", OWNER_PW), null).ok().body().path("accessToken").asString();
         return ownerToken;
     }
 
@@ -210,6 +210,31 @@ class PlatformIT {
         for (int i = 0; i < 5; i++) assertEquals(401, call("POST", "/auth/login", Map.of("email", "session@example.com", "password", "wrong"), null).status());
         assertEquals(423, call("POST", "/auth/login", Map.of("email", "session@example.com", "password", "sunrise-2026"), null).status());
         assertEquals(5, db.count("SELECT COUNT(*) FROM login_history WHERE email = 'session@example.com' AND success = 0 AND reason = 'PASSWORD'"));
+    }
+
+    @Test
+    @Order(3)
+    void ownerAndCustomerSignInsNeverMix() {
+        String[] web = {"X-Requested-With", "web"};
+        Map<String, Object> eve = Map.of("email", "eve@example.com", "password", "sunrise-2026"), own = Map.of("email", OWNER, "password", OWNER_PW);
+        assertEquals("WRONG_AREA", call("POST", "/auth/login", own, null).body().path("code").asString(), "the owner cannot enter through the customer page");
+        assertEquals("WRONG_AREA", call("POST", "/auth/login?area=admin", eve, null).body().path("code").asString(), "a customer cannot enter through the admin page");
+        assertTrue(call("POST", "/auth/login", own, null).raw().headers().firstValue("set-cookie").isEmpty());
+        assertEquals("BAD_CREDENTIALS", call("POST", "/auth/login", Map.of("email", OWNER, "password", "wrong"), null).body().path("code").asString(), "a wrong password must not reveal whose account it is");
+
+        String site = call("POST", "/auth/login", eve, null).ok().raw().headers().firstValue("set-cookie").orElseThrow().split(";")[0];
+        String admin = call("POST", "/auth/login?area=admin", own, null).ok().raw().headers().firstValue("set-cookie").orElseThrow().split(";")[0];
+        String both = site + "; " + admin;
+        assertEquals("CUSTOMER", call("POST", "/auth/refresh", null, null, "Cookie", both, web[0], web[1]).ok().body().at("/user/role").asString());
+        assertEquals("SUPER_ADMIN", call("POST", "/auth/refresh?area=admin", null, null, "Cookie", both, web[0], web[1]).ok().body().at("/user/role").asString());
+        // An owner session put into the customer cookie, as older versions did, is refused, and the other way round.
+        String value = admin.substring(admin.indexOf('=') + 1), eveValue = site.substring(site.indexOf('=') + 1);
+        assertEquals(401, call("POST", "/auth/refresh", null, null, "Cookie", "ca_refresh=" + value, web[0], web[1]).status());
+        assertEquals(401, call("POST", "/auth/refresh?area=admin", null, null, "Cookie", "ca_admin=" + eveValue, web[0], web[1]).status());
+        // Signing out as the customer, even with the token another tab has just renewed, ends that session only.
+        call("POST", "/auth/logout", null, null, "Cookie", both, web[0], web[1]);
+        assertEquals(401, call("POST", "/auth/refresh", null, null, "Cookie", both, web[0], web[1]).status());
+        assertEquals(200, call("POST", "/auth/refresh?area=admin", null, null, "Cookie", both, web[0], web[1]).status());
     }
 
     @Test
