@@ -4,6 +4,9 @@ Java 21, Spring Boot 4.1, MySQL 8. A modular monolith: `auth`, `catalog`, `booki
 JPA is used for accounts and the service catalogue; bookings, payments and reporting use explicit SQL because their correctness depends on row locks.
 
 ## Run locally
+Quickest: copy `local.properties.example` to `local.properties`, fill in the MySQL password, and press Run on `ConsultastroBackendApplication`. The database is created for you. Never commit that file.
+
+With Docker:
 1. `cp .env.example .env` and fill it in (`COOKIE_SECURE=false` for http://localhost).
 2. `docker compose up --build`, or start MySQL yourself and run `./mvnw spring-boot:run` with the same variables exported.
 3. Check http://localhost:8080/api/v1/public/health

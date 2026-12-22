@@ -1,0 +1,15 @@
+# Settings for running on your own computer only. Copy to local.properties (git ignores it).
+
+# The password you use to open MySQL Workbench
+DB_PASSWORD=
+DB_USERNAME=root
+DB_URL=jdbc:mysql://localhost:3306/consultastro?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+
+# Admin login, created on the first start
+OWNER_EMAIL=
+OWNER_PASSWORD=
+
+# Any long random text, 32 characters or more, different from each other
+JWT_SECRET=
+APP_ENCRYPTION_KEY=
+COOKIE_SECURE=false
