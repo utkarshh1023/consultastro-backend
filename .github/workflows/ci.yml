@@ -1,6 +1,6 @@
 name: Backend CI
 on:
-  push: { branches: [main] }
+  push: { branches: [main, feat/mobile-api] }
   pull_request:
 permissions: { contents: read }
 jobs:
