@@ -13,7 +13,7 @@ Order matters: database, backend, checks, then the website. The new website does
 5. Sign in on the preview as the owner, turn on two-factor sign-in, and remove `OWNER_PASSWORD` from the backend.
 6. In Admin: fill Settings, complete and publish the Privacy and Terms drafts, add an astrologer with hours, check prices.
 7. **Razorpay in test mode**: set the keys, add the webhook from the README, make one booking, pay, refund. Then switch to live keys. Same for Stripe.
-8. Verify the domain at Resend, set `RESEND_API_KEY` and `EMAIL_FROM`, and test "Forgot password".
+8. Email: verify the domain at Resend, set `RESEND_API_KEY` and `EMAIL_FROM`, and send a test from Admin > Notifications. A Gmail app password (`EMAIL_USERNAME`, `EMAIL_APP_PASSWORD`) also works, but not on Railway below the Pro plan, which blocks SMTP.
 9. Merge both pull requests: backend first, then frontend.
 
 To go back: redeploy the previous Vercel deployment and the previous backend image. The old backend still runs on the upgraded database.

@@ -8,7 +8,7 @@ import java.util.List;
 public record AppProperties(String jwtSecret, String encryptionKey, int accessTokenMinutes, int refreshTokenDays,
                             boolean cookieSecure, String cookieSameSite, List<String> corsOrigins, String siteUrl,
                             String ownerEmail, String ownerPassword, String proxySecret,
-                            Razorpay razorpay, Stripe stripe, Ai ai, Resend resend, Whatsapp whatsapp) {
+                            Razorpay razorpay, Stripe stripe, Ai ai, Resend resend, Mail mail, Whatsapp whatsapp) {
 
     public AppProperties {
         if (jwtSecret == null || jwtSecret.length() < 32) throw new IllegalStateException("JWT_SECRET must be at least 32 characters");
@@ -42,6 +42,19 @@ public record AppProperties(String jwtSecret, String encryptionKey, int accessTo
     public record Resend(String apiKey, String from, String baseUrl) {
         public boolean ready() {
             return set(apiKey) && set(from);
+        }
+    }
+
+    /** An ordinary mailbox. Gmail shows app passwords in groups of four; the spaces are not part of the password. */
+    public record Mail(String host, int port, String username, String password) {
+        public Mail {
+            host = trim(host);
+            username = trim(username);
+            password = password == null ? null : password.replaceAll("\\s", "");
+        }
+
+        public boolean ready() {
+            return set(host) && set(username) && set(password);
         }
     }
 

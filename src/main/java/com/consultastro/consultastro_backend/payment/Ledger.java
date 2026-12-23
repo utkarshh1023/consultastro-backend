@@ -39,9 +39,9 @@ public class Ledger {
             throw ApiException.conflict("The paid amount does not match this booking");
         }
         db.update("UPDATE payments SET status = 'SUCCESS', provider_payment_id = ?, paid_at = UTC_TIMESTAMP(3) WHERE id = ?", paymentId, p.get("id"));
-        bookings.confirmPaid(Db.id(p.get("bookingId")));
+        String booking = bookings.confirmPaid(Db.id(p.get("bookingId")));
         audit.log("PAYMENT_SUCCESS", "payment", p.get("id"), Map.of("status", p.get("status")), Map.of("status", "SUCCESS", "providerPaymentId", paymentId));
-        notifier.booking("PAYMENT_CONFIRMED", Db.id(p.get("bookingId")), Map.of("amount", money(minor, currency)));
+        notifier.booking("NEEDS_RESCHEDULE".equals(booking) ? "BOOKING_NEEDS_TIME" : "PAYMENT_CONFIRMED", Db.id(p.get("bookingId")), Map.of("amount", money(minor, currency)));
     }
 
     @Transactional

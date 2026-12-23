@@ -1,5 +1,6 @@
 package com.consultastro.consultastro_backend.notification;
 
+import com.consultastro.consultastro_backend.common.ApiException;
 import com.consultastro.consultastro_backend.common.AppProperties;
 import com.consultastro.consultastro_backend.common.Db;
 import lombok.extern.slf4j.Slf4j;
@@ -10,15 +11,19 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /** Outbox: rows are written in the business transaction and sent afterwards, so a rollback never sends anything. */
 @Slf4j
@@ -29,10 +34,12 @@ public class Notifier {
     private final Db db;
     private final AppProperties app;
     private final RestClient http;
+    private final Mailer mailer;
 
-    public Notifier(Db db, AppProperties app) {
+    public Notifier(Db db, AppProperties app, Mailer mailer) {
         this.db = db;
         this.app = app;
+        this.mailer = mailer;
         var f = new JdkClientHttpRequestFactory();
         f.setReadTimeout(Duration.ofSeconds(15));
         this.http = RestClient.builder().requestFactory(f).build();
@@ -59,8 +66,7 @@ public class Notifier {
         long id = db.insert("INSERT INTO notifications (code, channel, recipient, subject, body, status) VALUES (?,'EMAIL',?,?,'(hidden: contains a private link)','SENDING')", code, email, subject);
         Thread.ofVirtual().start(() -> {
             try {
-                if (!app.resend().ready()) throw new IllegalStateException("Email is not configured");
-                email(email, subject, body);
+                mailer.send(email, subject, body, EmailPage.of(mailer.brand(), app.siteUrl(), body, Map.of(), null, null));
                 db.update("UPDATE notifications SET status = 'SENT', sent_at = UTC_TIMESTAMP(3), attempts = 1 WHERE id = ?", id);
             } catch (Exception e) {
                 log.warn("{} email failed: {}", code, e.getMessage());
@@ -71,15 +77,20 @@ public class Notifier {
 
     @Scheduled(fixedDelay = 15_000, initialDelay = 15_000)
     public void deliver() {
-        for (var n : db.list("SELECT * FROM notifications WHERE status = 'PENDING' ORDER BY id LIMIT 50")) {
+        for (var n : db.list("SELECT * FROM notifications WHERE status = 'PENDING' AND (code <> 'BOOKING_CREATED' OR created_at < UTC_TIMESTAMP(3) - INTERVAL 5 MINUTE) ORDER BY id LIMIT 50")) {
             if (db.update("UPDATE notifications SET status = 'SENDING', attempts = attempts + 1 WHERE id = ? AND status = 'PENDING'", n.get("id")) == 0) continue;
+            // It asks for the payment, so it waits a few minutes and is dropped for anyone who has paid by then.
+            if ("BOOKING_CREATED".equals(n.get("code")) && db.count("SELECT COUNT(*) FROM bookings WHERE id = ? AND booking_status = 'PENDING' AND payment_status = 'PENDING'", n.get("bookingId")) == 0) {
+                db.update("UPDATE notifications SET status = 'SKIPPED', error = 'Not needed: already paid or cancelled' WHERE id = ?", n.get("id"));
+                continue;
+            }
             boolean email = "EMAIL".equals(n.get("channel"));
-            if (email ? !app.resend().ready() : !app.whatsapp().ready()) {
+            if (email ? !mailer.ready() : !app.whatsapp().ready()) {
                 db.update("UPDATE notifications SET status = 'SKIPPED', error = ? WHERE id = ?", (email ? "Email" : "WhatsApp") + " is not configured", n.get("id"));
                 continue;
             }
             try {
-                if (email) email((String) n.get("recipient"), (String) n.get("subject"), (String) n.get("body"));
+                if (email) mailer.send((String) n.get("recipient"), (String) n.get("subject"), (String) n.get("body"), page(n));
                 else whatsapp((String) n.get("recipient"), (String) n.get("subject"), (String) n.get("body"));
                 db.update("UPDATE notifications SET status = 'SENT', sent_at = UTC_TIMESTAMP(3), error = NULL WHERE id = ?", n.get("id"));
             } catch (Exception e) {
@@ -89,9 +100,37 @@ public class Notifier {
         }
     }
 
-    private void email(String to, String subject, String body) {
-        http.post().uri(app.resend().baseUrl() + "/emails").header(HttpHeaders.AUTHORIZATION, "Bearer " + app.resend().apiKey()).contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("from", app.resend().from(), "to", List.of(to), "subject", subject, "text", body)).retrieve().toBodilessEntity();
+    /** The message as a designed page, with the booking's current details under the owner's own words. */
+    private String page(Map<String, Object> n) {
+        Map<String, String> rows = new LinkedHashMap<>();
+        boolean account = false;
+        var found = n.get("bookingId") == null ? Optional.<Map<String, Object>>empty()
+                : db.one("SELECT b.id, b.user_id, b.service_name, b.starts_at, b.booking_status, a.name AS astrologer FROM bookings b LEFT JOIN astrologers a ON a.id = b.astrologer_id WHERE b.id = ?", n.get("bookingId"));
+        if (found.isPresent()) {
+            var b = found.get();
+            account = b.get("userId") != null;
+            rows.put("Booking number", "#" + b.get("id"));
+            rows.put("Consultation", (String) b.get("serviceName"));
+            if (b.get("startsAt") != null && Set.of("PENDING", "CONFIRMED").contains((String) b.get("bookingStatus"))) rows.put("Date and time", WHEN.format((Instant) b.get("startsAt")));
+            if (b.get("astrologer") != null) rows.put("Astrologer", (String) b.get("astrologer"));
+            db.one("SELECT amount_minor, currency FROM payments WHERE booking_id = ? AND paid_at IS NOT NULL ORDER BY id DESC LIMIT 1", b.get("id"))
+                    .ifPresent(p -> rows.put("Amount paid", ("INR".equals(p.get("currency")) ? "₹" : "$") + BigDecimal.valueOf(Db.id(p.get("amountMinor")), 2).toPlainString()));
+        }
+        return EmailPage.of(mailer.brand(), app.siteUrl(), (String) n.get("body"), rows, account ? "View my booking" : null, account ? "/dashboard/bookings" : null);
+    }
+
+    /** Sent while the owner waits, so a wrong key is explained at once. */
+    public void test(String to) {
+        String body = "Namaste,\n\nEmail from your website is working. Customers will now receive their booking confirmations.\n\nconsultASTRO";
+        long id = db.insert("INSERT INTO notifications (code, channel, recipient, subject, body, status, attempts) VALUES ('TEST_EMAIL','EMAIL',?,'Email is working',?,'SENDING',1)", to, body);
+        try {
+            mailer.send(to, "Email is working", body, EmailPage.of(mailer.brand(), app.siteUrl(), body, Map.of(), null, null));
+            db.update("UPDATE notifications SET status = 'SENT', sent_at = UTC_TIMESTAMP(3) WHERE id = ?", id);
+        } catch (Exception e) {
+            log.warn("Test email failed: {}", e.getMessage());
+            db.update("UPDATE notifications SET status = 'FAILED', error = ? WHERE id = ?", cut(e.getMessage()), id);
+            throw ApiException.bad("The email was not sent. " + cut(e.getMessage()));
+        }
     }
 
     /** WhatsApp only allows templates Meta has approved. Subject holds the approved name, body the parameters separated by "|". */

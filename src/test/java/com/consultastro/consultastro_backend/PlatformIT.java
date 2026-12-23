@@ -267,6 +267,7 @@ class PlatformIT {
         assertEquals("PENDING/PENDING", status(dear), "paying the cheap one must not touch the other");
         verify(order, "pay_1", Crypto.hmacSha256(RZP, order + "|pay_1")).ok();
         assertEquals(1, db.count("SELECT COUNT(*) FROM audit_logs WHERE action = 'PAYMENT_SUCCESS'"), "verifying twice changes nothing");
+        assertEquals(1, db.count("SELECT COUNT(*) FROM notifications WHERE code = 'PAYMENT_CONFIRMED' AND channel = 'EMAIL' AND recipient = 'guest@example.com' AND booking_id = ?", cheap.path("bookingId").asLong()), "one confirmation email, to the customer");
 
         String o2 = order(dear);
         String wrong = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"pay_2\",\"order_id\":\"" + o2 + "\",\"amount\":100,\"currency\":\"INR\"}}}}";
@@ -591,5 +592,8 @@ class PlatformIT {
         for (int i = 0; i < 40 && db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SKIPPED'") == 0; i++) Thread.sleep(1000);
         assertTrue(db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SKIPPED' AND error LIKE '%not configured'") > 0);
         assertEquals(0, db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SENT'"));
+        assertEquals("OFF", call("GET", "/admin/notifications/setup", null, owner()).ok().body().path("via").asString());
+        assertEquals(400, call("POST", "/admin/notifications/test", Map.of("to", "me@example.com"), owner()).status());
+        assertNotEquals(200, call("POST", "/admin/notifications/test", Map.of("to", "me@example.com"), customer("eve@example.com")).status());
     }
 }

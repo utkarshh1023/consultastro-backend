@@ -82,7 +82,7 @@ public class BookingService {
                 free ? "NOT_REQUIRED" : "PENDING", free ? "CONFIRMED" : "PENDING", now, me == null || byOwner ? null : me.id(), slotted ? r.astrologerId() : null, s.getTitle(), list, list.subtract(price), price, usd, coupon,
                 slotted ? r.startsAt() : null, slotted ? r.startsAt().plus(Duration.ofMinutes(s.getDuration())) : null, hold, Crypto.sha256(token));
         if (slotted) slots.reserve(id, r.astrologerId(), r.startsAt(), s.getDuration(), !byOwner);
-        notifier.booking("BOOKING_CREATED", id, Map.of());
+        notifier.booking(free ? "BOOKING_CONFIRMED" : "BOOKING_CREATED", id, Map.of());
         if (byOwner) audit.log("BOOKING_CREATED", "booking", id, null, Map.of("service", s.getTitle(), "price", price));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("bookingId", id);
@@ -104,8 +104,8 @@ public class BookingService {
         return b;
     }
 
-    /** Called only after a payment provider has confirmed the money. Caller holds the payment row lock. */
-    public void confirmPaid(long id) {
+    /** Called only after a payment provider has confirmed the money. Caller holds the payment row lock. Returns the new status. */
+    public String confirmPaid(long id) {
         var b = lock(id);
         String status = (String) b.get("bookingStatus");
         // Paid after the hold ran out or after cancelling: the slot is gone, so the owner must arrange a new time or refund.
@@ -116,6 +116,7 @@ public class BookingService {
             default -> status;
         };
         db.update("UPDATE bookings SET payment_status = 'PAID', booking_status = ?, hold_until = NULL, version = version + 1 WHERE id = ?", next, id);
+        return next;
     }
 
     @Transactional

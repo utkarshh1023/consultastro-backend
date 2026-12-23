@@ -6,6 +6,8 @@ import com.consultastro.consultastro_backend.common.Audit;
 import com.consultastro.consultastro_backend.common.Db;
 import com.consultastro.consultastro_backend.content.ContentService;
 import com.consultastro.consultastro_backend.content.Settings;
+import com.consultastro.consultastro_backend.notification.Mailer;
+import com.consultastro.consultastro_backend.notification.Notifier;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +39,8 @@ public class AdminController {
     private final Audit audit;
     private final Settings settings;
     private final ContentService content;
+    private final Notifier notifier;
+    private final Mailer mailer;
 
     // ------------------------------------------------------------ dashboard
 
@@ -317,6 +321,19 @@ public class AdminController {
     @GetMapping("/admin/notifications")
     public Db.Page notifications(@RequestParam(required = false) String status, @RequestParam(required = false) String channel, @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
         return db.page("id, code, channel, recipient, subject, status, attempts, error, booking_id, created_at, sent_at", "FROM notifications", new Db.Where().and("status = ?", status).and("channel = ?", channel), "id DESC", page, size);
+    }
+
+    @GetMapping("/admin/notifications/setup")
+    public Map<String, Object> emailSetup() {
+        return Map.of("via", mailer.via(), "from", mailer.from() == null ? "" : mailer.from());
+    }
+
+    public record TestEmail(@NotBlank @Email @Size(max = 190) String to) {
+    }
+
+    @PostMapping("/admin/notifications/test")
+    public void testEmail(@Valid @RequestBody TestEmail t) {
+        notifier.test(t.to());
     }
 
     @PostMapping("/admin/notifications/{id}/retry")
