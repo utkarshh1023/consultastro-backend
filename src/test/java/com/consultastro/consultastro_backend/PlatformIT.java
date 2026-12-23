@@ -46,7 +46,7 @@ class PlatformIT {
     static final HttpClient HTTP = HttpClient.newHttpClient();
     static final AtomicInteger ORDERS = new AtomicInteger();
     static volatile int refundStatus = 200;
-    static volatile String lastAiBody = "", lastOrder = "";
+    static volatile String lastAiBody = "", lastOrder = "", lastPush = "";
     static volatile boolean keysRefused;
     static volatile String captured = "[]";
 
@@ -91,7 +91,12 @@ class PlatformIT {
                 out = "{\"id\":\"rfnd_" + JSON.readTree(in).at("/notes/refund_id").asString() + "\",\"status\":\"processed\"}";
             } else if (path.equals("/v1/checkout/sessions")) out = "{\"id\":\"cs_1\",\"url\":\"https://checkout.stripe.com/c/cs_1\"}";
             else if (path.equals("/v1/checkout/sessions/cs_1")) out = "{\"id\":\"cs_1\",\"payment_status\":\"unpaid\"}";
-            else if (path.equals("/v1/messages")) {
+            else if (path.equals("/push")) {
+                lastPush = in;
+                List<String> tickets = new ArrayList<>();
+                JSON.readTree(in).forEach(m -> tickets.add(m.path("to").asString().contains("gone") ? "{\"status\":\"error\",\"message\":\"x\",\"details\":{\"error\":\"DeviceNotRegistered\"}}" : "{\"status\":\"ok\",\"id\":\"1\"}"));
+                out = "{\"data\":[" + String.join(",", tickets) + "]}";
+            } else if (path.equals("/v1/messages")) {
                 lastAiBody = in;
                 out = "{\"content\":[{\"type\":\"text\",\"text\":\"नमस्ते, your Moon is calculated.\"}],\"usage\":{\"input_tokens\":1000,\"output_tokens\":200}}";
             }
@@ -105,6 +110,7 @@ class PlatformIT {
         String url = "http://localhost:" + stub.getAddress().getPort();
         Map<String, Object> p = new HashMap<>(Map.of("spring.datasource.url", base + "astro_test" + opts, "spring.datasource.username", user, "spring.datasource.password", pw,
                 "app.jwt-secret", "test-secret-test-secret-test-secret-1234", "app.encryption-key", "test-key-test-key-test-key-test-key-1234", "app.owner-email", OWNER, "app.owner-password", OWNER_PW, "app.rate-limit", "false"));
+        p.put("app.push.url", url + "/push");
         p.putAll(Map.of("app.razorpay.base-url", url, "app.razorpay.key-id", "rzp_test_x", "app.razorpay.key-secret", RZP, "app.razorpay.webhook-secret", HOOK,
                 "app.stripe.base-url", url, "app.stripe.secret-key", "sk_test_x", "app.stripe.webhook-secret", STRIPE_HOOK, "app.ai.anthropic-url", url, "app.ai.anthropic-key", "k"));
         p.forEach((k, v) -> r.add(k, () -> v));
@@ -589,11 +595,66 @@ class PlatformIT {
     @Test
     @Order(18)
     void notificationsWaitForConfigurationInsteadOfPretending() throws Exception {
-        for (int i = 0; i < 40 && db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SKIPPED'") == 0; i++) Thread.sleep(1000);
+        for (int i = 0; i < 40 && db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SKIPPED' AND error LIKE '%not configured'") == 0; i++) Thread.sleep(1000);
         assertTrue(db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SKIPPED' AND error LIKE '%not configured'") > 0);
         assertEquals(0, db.count("SELECT COUNT(*) FROM notifications WHERE status = 'SENT'"));
         assertEquals("OFF", call("GET", "/admin/notifications/setup", null, owner()).ok().body().path("via").asString());
         assertEquals(400, call("POST", "/admin/notifications/test", Map.of("to", "me@example.com"), owner()).status());
         assertNotEquals(200, call("POST", "/admin/notifications/test", Map.of("to", "me@example.com"), customer("eve@example.com")).status());
+    }
+
+    // ---------------------------------------------------------------- phone app
+
+    @Test
+    @Order(3)
+    void thePhoneAppSignsInWithTokensAndNeverTouchesCookies() {
+        Res in = call("POST", "/auth/mobile/register", Map.of("email", "phone@example.com", "password", "sunrise-2026", "fullName", "Phone", "role", "SUPER_ADMIN"), null).ok();
+        assertTrue(in.raw().headers().firstValue("set-cookie").isEmpty());
+        assertEquals("CUSTOMER", in.body().at("/user/role").asString());
+        String first = in.body().path("refreshToken").asString();
+        assertEquals(200, call("GET", "/me/bookings", null, in.body().path("accessToken").asString()).status());
+        Res next = call("POST", "/auth/mobile/refresh", Map.of("refreshToken", first), null).ok();
+        assertNotEquals(first, next.body().path("refreshToken").asString());
+        Res lost = call("POST", "/auth/mobile/refresh", Map.of("refreshToken", first), null).ok();
+        assertTrue(lost.body().path("refreshToken").isNull(), "a renewal whose answer was lost still works for a moment, without a new token");
+        assertEquals("WRONG_AREA", call("POST", "/auth/mobile/login", Map.of("email", OWNER, "password", OWNER_PW), null).body().path("code").asString());
+
+        String cookie = call("POST", "/auth/login", Map.of("email", "phone@example.com", "password", "sunrise-2026"), null).ok().raw().headers().firstValue("set-cookie").orElseThrow().split(";")[0];
+        assertEquals(400, call("POST", "/auth/mobile/refresh", Map.of(), null, "Cookie", cookie).status(), "the website's cookie must never become a readable token");
+
+        call("POST", "/auth/mobile/logout", Map.of("refreshToken", next.body().path("refreshToken").asString()), null).ok();
+        assertEquals(401, call("POST", "/auth/mobile/refresh", Map.of("refreshToken", next.body().path("refreshToken").asString()), null).status());
+        assertEquals(401, call("GET", "/me/bookings", null, next.body().path("accessToken").asString()).status());
+    }
+
+    @Test
+    @Order(120) // after the test that expects nothing to have been sent
+    void phonesAreNotifiedAndForgotten() throws Exception {
+        String asha = customer("push-asha@example.com"), ravi = customer("push-ravi@example.com"), good = "ExponentPushToken[good_token_123]", gone = "ExponentPushToken[gone_token_123]";
+        assertEquals(401, call("POST", "/me/devices", Map.of("token", good, "platform", "android"), null).status());
+        assertEquals(400, call("POST", "/me/devices", Map.of("token", "https://evil.example", "platform", "android"), asha).status());
+        for (String t : List.of(good, gone, good)) call("POST", "/me/devices", Map.of("token", t, "platform", "android", "language", "hi"), asha).ok();
+        assertEquals(2, call("GET", "/admin/announcements/audience", null, owner()).ok().body().path("phones").asInt());
+
+        long user = Db.id(db.one("SELECT id FROM users WHERE email = 'push-asha@example.com'").orElseThrow().get("id"));
+        db.update("UPDATE astrologers SET active = 0");
+        JsonNode b = book(booking(1), asha).ok().body();
+        call("POST", "/me/bookings/" + b.path("bookingId").asLong() + "/cancel", null, asha).ok();
+        for (int i = 0; i < 40 && db.count("SELECT COUNT(*) FROM notifications WHERE channel = 'PUSH' AND recipient = ? AND status = 'SENT'", "user:" + user) == 0; i++) Thread.sleep(1000);
+        assertEquals("/bookings", JSON.readTree(lastPush).at("/0/data/url").asString());
+        assertEquals(1, db.count("SELECT COUNT(*) FROM push_devices WHERE user_id = ?", user), "a phone that removed the app is dropped");
+        JsonNode list = call("GET", "/me/notifications", null, asha).ok().body();
+        assertEquals("BOOKING_CANCELLED", list.at("/0/code").asString());
+        assertEquals(0, call("GET", "/me/notifications", null, ravi).ok().body().size(), "nobody sees another person's messages");
+
+        assertEquals(403, call("POST", "/admin/announcements", Map.of("title", "Hi", "body", "All"), asha).status());
+        call("POST", "/admin/announcements", Map.of("title", "Diwali", "body", "We are closed on Sunday"), owner()).ok();
+        assertEquals("ANNOUNCEMENT", call("GET", "/me/notifications", null, ravi).ok().body().at("/0/code").asString());
+
+        call("POST", "/me/devices", Map.of("token", good, "platform", "android"), ravi).ok();
+        assertEquals(0, db.count("SELECT COUNT(*) FROM push_devices WHERE user_id = ?", user), "a phone follows whoever signed in last");
+        call("DELETE", "/me/devices?token=" + java.net.URLEncoder.encode(good, StandardCharsets.UTF_8), null, asha).ok();
+        assertEquals(1, db.count("SELECT COUNT(*) FROM push_devices"), "only its own user can remove a phone");
+        call("POST", "/public/app-error", Map.of("where", "home", "message", "Boom\nfake log line"), null).ok();
     }
 }

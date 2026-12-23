@@ -35,27 +35,34 @@ public class Notifier {
     private final AppProperties app;
     private final RestClient http;
     private final Mailer mailer;
+    private final Push push;
 
-    public Notifier(Db db, AppProperties app, Mailer mailer) {
+    public Notifier(Db db, AppProperties app, Mailer mailer, Push push) {
         this.db = db;
         this.app = app;
         this.mailer = mailer;
+        this.push = push;
         var f = new JdkClientHttpRequestFactory();
         f.setReadTimeout(Duration.ofSeconds(15));
         this.http = RestClient.builder().requestFactory(f).build();
     }
 
     public void booking(String code, long bookingId, Map<String, String> extra) {
-        var b = db.one("SELECT full_name, email, phone, service_name, starts_at FROM bookings WHERE id = ?", bookingId).orElseThrow();
+        var b = db.one("SELECT user_id, full_name, email, phone, service_name, starts_at FROM bookings WHERE id = ?", bookingId).orElseThrow();
         Map<String, String> v = new HashMap<>(extra);
         v.put("bookingId", Long.toString(bookingId));
         v.put("name", (String) b.get("fullName"));
         v.put("service", (String) b.get("serviceName"));
         v.put("when", b.get("startsAt") == null ? "We will contact you to arrange the time." : "Time: " + WHEN.format((Instant) b.get("startsAt")));
         for (var t : db.list("SELECT channel, subject, body FROM notification_templates WHERE code = ? AND enabled = 1", code)) {
-            boolean email = "EMAIL".equals(t.get("channel"));
+            String to = switch ((String) t.get("channel")) {
+                case "EMAIL" -> (String) b.get("email");
+                case "PUSH" -> b.get("userId") == null ? null : Push.user(Db.id(b.get("userId"))); // guests have no account a phone could belong to
+                default -> ((String) b.get("phone")).replaceAll("[^0-9]", "");
+            };
+            if (to == null) continue;
             db.update("INSERT INTO notifications (code, channel, recipient, subject, body, booking_id) VALUES (?,?,?,?,?,?)", code, t.get("channel"),
-                    email ? b.get("email") : ((String) b.get("phone")).replaceAll("[^0-9]", ""), fill((String) t.get("subject"), v), fill((String) t.get("body"), v), bookingId);
+                    to, fill((String) t.get("subject"), v), fill((String) t.get("body"), v), bookingId);
         }
     }
 
@@ -84,6 +91,10 @@ public class Notifier {
                 db.update("UPDATE notifications SET status = 'SKIPPED', error = 'Not needed: already paid or cancelled' WHERE id = ?", n.get("id"));
                 continue;
             }
+            if ("PUSH".equals(n.get("channel"))) {
+                toPhones(n);
+                continue;
+            }
             boolean email = "EMAIL".equals(n.get("channel"));
             if (email ? !mailer.ready() : !app.whatsapp().ready()) {
                 db.update("UPDATE notifications SET status = 'SKIPPED', error = ? WHERE id = ?", (email ? "Email" : "WhatsApp") + " is not configured", n.get("id"));
@@ -97,6 +108,17 @@ public class Notifier {
                 log.warn("Notification {} failed: {}", n.get("id"), e.getMessage());
                 db.update("UPDATE notifications SET status = IF(attempts >= 3, 'FAILED', 'PENDING'), error = ? WHERE id = ?", cut(e.getMessage()), n.get("id"));
             }
+        }
+    }
+
+    private void toPhones(Map<String, Object> n) {
+        try {
+            int reached = push.send((String) n.get("recipient"), (String) n.get("code"), (String) n.get("subject"), (String) n.get("body"));
+            // Without a phone it still appears in the app's notification list.
+            db.update("UPDATE notifications SET status = ?, sent_at = IF(? > 0, UTC_TIMESTAMP(3), NULL), error = ? WHERE id = ?", reached > 0 ? "SENT" : "SKIPPED", reached, reached > 0 ? null : "No phone is registered for notifications", n.get("id"));
+        } catch (Exception e) {
+            log.warn("Push {} failed: {}", n.get("id"), e.getMessage());
+            db.update("UPDATE notifications SET status = IF(attempts >= 3, 'FAILED', 'PENDING'), error = ? WHERE id = ?", cut(e.getMessage()), n.get("id"));
         }
     }
 

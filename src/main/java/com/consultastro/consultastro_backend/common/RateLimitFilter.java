@@ -32,11 +32,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest rq, HttpServletResponse rs, FilterChain chain) throws ServletException, IOException {
         String path = rq.getRequestURI();
         int limit = path.contains("/webhook/") ? 600
-                : path.startsWith("/api/v1/auth/refresh") ? 60
+                : path.startsWith("/api/v1/auth/refresh") || path.equals("/api/v1/auth/mobile/refresh") ? 60
                 : path.startsWith("/api/v1/auth/") && rq.getMethod().equals("POST") ? 10
                 : path.startsWith("/api/v1/ai/") ? 20
                 : path.startsWith("/api/v1/kundli/") ? 40
-                : path.equals("/api/v1/bookings") || path.equals("/api/v1/public/contact") || path.equals("/api/v1/public/newsletter") ? 10
+                : path.equals("/api/v1/bookings") || path.equals("/api/v1/public/contact") || path.equals("/api/v1/public/newsletter") || path.equals("/api/v1/public/app-error") ? 10
                 : 300;
         long now = System.currentTimeMillis() / 60000;
         if (now != window) {

@@ -106,9 +106,10 @@ public class AdminController {
         db.update("DELETE FROM birth_profiles WHERE user_id = ?", id);
         db.update("DELETE FROM login_history WHERE user_id = ?", id);
         db.update("DELETE FROM user_sessions WHERE user_id = ?", id);
+        db.update("DELETE FROM push_devices WHERE user_id = ?", id);
         db.update("DELETE FROM support_messages WHERE email = ?", u.get("email"));
         db.update("DELETE FROM newsletter_subscribers WHERE email = ?", u.get("email"));
-        db.update("DELETE n FROM notifications n LEFT JOIN bookings b ON b.id = n.booking_id WHERE b.user_id = ? OR n.recipient = ?", id, u.get("email"));
+        db.update("DELETE n FROM notifications n LEFT JOIN bookings b ON b.id = n.booking_id WHERE b.user_id = ? OR n.recipient IN (?, CONCAT('user:', ?))", id, u.get("email"), id);
         db.update("UPDATE bookings SET full_name = 'Deleted customer', email = '', phone = '', date_of_birth = NULL, birth_time = NULL, birth_place = NULL, qualification = NULL, question = NULL, internal_notes = NULL, access_hash = NULL WHERE user_id = ?", id);
         db.update("UPDATE users SET email = CONCAT('deleted-', id, '@invalid'), full_name = 'Deleted customer', phone = NULL, password_hash = 'x', active = 0, totp_secret = NULL, totp_enabled = 0 WHERE id = ?", id);
         audit.log("CUSTOMER_ERASED", "user", id, null, null);

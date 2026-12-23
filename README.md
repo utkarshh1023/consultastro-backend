@@ -37,6 +37,7 @@ All paths start with `/api/v1`. `admin/**` needs the owner; `me/**` and `ai/**` 
 | Area | Endpoints |
 |---|---|
 | Auth | `POST auth/register, login, refresh, logout, forgot-password, reset-password, password, totp/start, totp/enable, totp/disable` · `GET/PUT auth/me` · `GET auth/sessions, login-history` · `DELETE auth/sessions/{id}` |
+| Phone app | `POST auth/mobile/register, login, refresh, logout` (token in the body, no cookies) · `POST/DELETE me/devices` · `GET me/notifications` · `POST public/app-error` · `POST admin/announcements` |
 | Public | `GET public/site, articles, articles/{slug}, pages/{slug}, astrologers, slots, coupon, places, redirect, sitemap.xml, robots.txt, health` · `POST public/contact` · `GET services, services/{id}` |
 | Astrology | `POST kundli/calculate, kundli/match` · `GET kundli/transits` |
 | Booking | `POST bookings` · `GET me/bookings` · `POST me/bookings/{id}/cancel, reschedule` |
