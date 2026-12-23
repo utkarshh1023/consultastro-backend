@@ -203,6 +203,7 @@ class PlatformIT {
         String set = login.raw().headers().firstValue("set-cookie").orElseThrow(), cookie = set.split(";")[0];
         assertTrue(set.contains("HttpOnly") && set.contains("Secure") && set.contains("SameSite=Lax"), set);
         assertEquals(400, call("POST", "/auth/refresh", null, null, "Cookie", cookie).status(), "needs the custom header");
+        assertEquals(204, call("POST", "/auth/refresh", null, null, "X-Requested-With", "web").status(), "a visitor without a session");
         Res second = call("POST", "/auth/refresh", null, null, "Cookie", cookie, "X-Requested-With", "web").ok();
         String access = second.body().path("accessToken").asString();
         assertEquals(200, call("GET", "/auth/me", null, access).status());
@@ -278,6 +279,38 @@ class PlatformIT {
         assertEquals("PAID/CONFIRMED", status(dear));
         assertEquals(1, db.count("SELECT COUNT(*) FROM payment_events WHERE event_id = 'evt_2'"));
         for (String m : List.of("PUT", "PATCH")) assertNotEquals(200, call(m, "/admin/payments/1", Map.of("status", "SUCCESS"), owner()).status());
+    }
+
+    @Test
+    @Order(80)
+    void homePageSettingsGrowWithoutLosingTheOwnersChoices() {
+        db.update("INSERT INTO settings (name, value) VALUES ('homepage', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)",
+                "{\"banner\":{},\"hero\":{\"title\":\"Mine\"},\"sections\":[{\"id\":\"faq\",\"enabled\":false}],\"copy\":{\"cta\":{\"title\":\"Kept\"}}}");
+        JsonNode h = call("GET", "/public/site", null, null).ok().body().path("homepage");
+        assertEquals("Mine", h.at("/hero/title").asString());
+        assertTrue(h.at("/hero/ctas").size() > 0);
+        assertEquals("faq", h.at("/sections/0/id").asString());
+        assertFalse(h.at("/sections/0/enabled").asBoolean());
+        assertEquals(15, h.path("sections").size());
+        assertEquals("Kept", h.at("/copy/cta/title").asString());
+        assertEquals(4, h.at("/copy/journey/steps").size());
+        ((tools.jackson.databind.node.ObjectNode) h.at("/copy/cta")).put("to", "javascript:alert(1)");
+        assertEquals(400, call("PUT", "/admin/settings/homepage", h, owner()).status());
+        ((tools.jackson.databind.node.ObjectNode) h.at("/copy/cta")).put("to", "/kundli");
+        call("PUT", "/admin/settings/homepage", h, owner()).ok();
+    }
+
+    @Test
+    @Order(81)
+    void newsletter() {
+        call("POST", "/public/newsletter", Map.of("email", "Reader@Example.com", "language", "hi"), null).ok();
+        call("POST", "/public/newsletter", Map.of("email", "reader@example.com"), null).ok();
+        assertEquals(400, call("POST", "/public/newsletter", Map.of("email", "nope"), null).status());
+        assertEquals(401, call("GET", "/admin/subscribers", null, null).status());
+        JsonNode l = call("GET", "/admin/subscribers", null, owner()).ok().body();
+        assertEquals(1, l.path("total").asInt());
+        call("DELETE", "/admin/subscribers/" + l.at("/items/0/id").asLong(), null, owner()).ok();
+        assertEquals(0, call("GET", "/admin/subscribers", null, owner()).ok().body().path("total").asInt());
     }
 
     @Test

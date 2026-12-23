@@ -80,6 +80,15 @@ public class PublicController {
         db.insert("INSERT INTO support_messages (name, email, message) VALUES (?,?,?)", c.name(), c.email(), c.message());
     }
 
+    public record Subscribe(@NotBlank @Email @Size(max = 190) String email, @jakarta.validation.constraints.Pattern(regexp = "en|hi") String language) {
+    }
+
+    /** The answer is the same whether or not the address was already on the list. */
+    @PostMapping("/newsletter")
+    void subscribe(@Valid @RequestBody Subscribe s) {
+        db.update("INSERT IGNORE INTO newsletter_subscribers (email, language) VALUES (?, ?)", s.email().trim().toLowerCase(java.util.Locale.ROOT), "hi".equals(s.language()) ? "hi" : "en");
+    }
+
     @GetMapping(value = "/robots.txt", produces = MediaType.TEXT_PLAIN_VALUE)
     String robots() {
         return settings.get("seo").path("allowIndexing").asBoolean(true)
@@ -92,6 +101,7 @@ public class PublicController {
         for (String p : new String[]{"", "/kundli", "/ai-astrology", "/compatibility", "/services", "/pricing", "/astrologers", "/career-astrology", "/education-astrology", "/finance-astrology",
                 "/dasha", "/nakshatras", "/planets", "/articles", "/about", "/contact", "/faq", "/privacy", "/terms"}) urls.put(p, null);
         settings.get("seo").path("extraSitemapPaths").forEach(p -> urls.put(p.asString(), null));
+        for (var r : db.list("SELECT slug FROM services WHERE active = 1 AND deleted_at IS NULL")) urls.put("/services/" + r.get("slug"), null);
         for (var r : db.list("SELECT type, slug, updated_at FROM content_items WHERE noindex = 0 AND " + ContentService.LIVE))
             urls.put(("ARTICLE".equals(r.get("type")) ? "/articles/" : "/p/") + r.get("slug"), r.get("updatedAt").toString());
         StringBuilder s = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");

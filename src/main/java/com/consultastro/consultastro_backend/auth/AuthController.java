@@ -68,7 +68,9 @@ public class AuthController {
     @PostMapping("/refresh")
     ResponseEntity<?> refresh(@CookieValue(name = SITE_COOKIE, required = false) String site, @CookieValue(name = ADMIN_COOKIE, required = false) String owner, @RequestParam(defaultValue = "site") String area, @RequestHeader(name = "X-Requested-With", required = false) String header) {
         requireHeader(header);
-        return reply(auth.refresh(admin(area) ? owner : site, admin(area)), admin(area));
+        String cookie = admin(area) ? owner : site;
+        if (cookie == null || cookie.isBlank()) return ResponseEntity.noContent().build(); // an ordinary visitor, which is no error
+        return reply(auth.refresh(cookie, admin(area)), admin(area));
     }
 
     @PostMapping("/logout")

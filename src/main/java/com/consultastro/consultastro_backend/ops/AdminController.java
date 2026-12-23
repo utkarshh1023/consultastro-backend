@@ -103,6 +103,7 @@ public class AdminController {
         db.update("DELETE FROM login_history WHERE user_id = ?", id);
         db.update("DELETE FROM user_sessions WHERE user_id = ?", id);
         db.update("DELETE FROM support_messages WHERE email = ?", u.get("email"));
+        db.update("DELETE FROM newsletter_subscribers WHERE email = ?", u.get("email"));
         db.update("DELETE n FROM notifications n LEFT JOIN bookings b ON b.id = n.booking_id WHERE b.user_id = ? OR n.recipient = ?", id, u.get("email"));
         db.update("UPDATE bookings SET full_name = 'Deleted customer', email = '', phone = '', date_of_birth = NULL, birth_time = NULL, birth_place = NULL, qualification = NULL, question = NULL, internal_notes = NULL, access_hash = NULL WHERE user_id = ?", id);
         db.update("UPDATE users SET email = CONCAT('deleted-', id, '@invalid'), full_name = 'Deleted customer', phone = NULL, password_hash = 'x', active = 0, totp_secret = NULL, totp_enabled = 0 WHERE id = ?", id);
@@ -127,6 +128,16 @@ public class AdminController {
     @PatchMapping("/admin/messages/{id}/handled")
     public void handled(@PathVariable long id) {
         db.update("UPDATE support_messages SET handled = 1 WHERE id = ?", id);
+    }
+
+    @GetMapping("/admin/subscribers")
+    public Db.Page subscribers(@RequestParam(required = false) String q, @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return db.page("*", "FROM newsletter_subscribers", new Db.Where().like(q, "email"), "id DESC", page, size);
+    }
+
+    @DeleteMapping("/admin/subscribers/{id}")
+    public void unsubscribe(@PathVariable long id) {
+        if (db.update("DELETE FROM newsletter_subscribers WHERE id = ?", id) > 0) audit.log("SUBSCRIBER_REMOVED", "subscriber", id, null, null);
     }
 
     // ------------------------------------------------------------ astrologers
@@ -330,6 +341,7 @@ public class AdminController {
             "refunds", "SELECT r.id, r.payment_id, r.provider_refund_id, r.amount_minor/100 AS amount, p.currency, r.status, r.reason, r.created_at, r.processed_at FROM refunds r JOIN payments p ON p.id = r.payment_id WHERE r.created_at >= ? AND r.created_at < ? ORDER BY r.id",
             "bookings", "SELECT id, full_name, email, phone, service_name, list_price, discount, price, coupon_code, payment_status, booking_status, starts_at, created_at FROM bookings WHERE created_at >= ? AND created_at < ? ORDER BY id",
             "customers", "SELECT id, full_name, email, phone, active, created_at FROM users WHERE role = 'CUSTOMER' AND created_at >= ? AND created_at < ? ORDER BY id",
+            "subscribers", "SELECT id, email, language, created_at FROM newsletter_subscribers WHERE created_at >= ? AND created_at < ? ORDER BY id",
             "services", "SELECT service_name, COUNT(*) AS bookings, SUM(booking_status='COMPLETED') AS completed, SUM(booking_status='CANCELLED') AS cancelled, SUM(IF(payment_status IN ('PAID','PARTIALLY_REFUNDED'), price, 0)) AS paid_value FROM bookings WHERE created_at >= ? AND created_at < ? GROUP BY service_name ORDER BY bookings DESC",
             "monthly", "SELECT DATE_FORMAT(CONVERT_TZ(paid_at,'+00:00','+05:30'),'%Y-%m') AS month, currency, COUNT(*) AS payments, SUM(amount_minor)/100 AS gross, SUM(refunded_minor)/100 AS refunded, SUM(amount_minor - refunded_minor)/100 AS net FROM payments WHERE paid_at >= ? AND paid_at < ? GROUP BY month, currency ORDER BY month");
 

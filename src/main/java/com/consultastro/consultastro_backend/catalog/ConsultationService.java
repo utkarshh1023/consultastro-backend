@@ -19,6 +19,8 @@ public class ConsultationService {
     private String slug;
     private String title;
     private String description;
+    /** What the session covers, shown on the service's own page. */
+    private String details;
     private String category = "Consultation";
     private BigDecimal price;
     private BigDecimal priceUsd;
